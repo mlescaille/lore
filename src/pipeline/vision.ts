@@ -150,21 +150,33 @@ function startVisionWorker(onDownload?: (loaded: number, total: number) => void)
   if (!workerPromise) {
     workerPromise = new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./vision.worker.ts', import.meta.url), { type: 'module' })
+      const cleanup = () => {
+        worker.removeEventListener('message', listen)
+        worker.removeEventListener('error', onError)
+        worker.removeEventListener('messageerror', onError)
+      }
+      const onError = () => {
+        cleanup()
+        workerPromise = null
+        reject(new Error('The picture reader worker failed to start.'))
+      }
       const listen = (event: MessageEvent) => {
         const data = event.data as { type?: string; loaded?: number; total?: number; message?: string; name?: string; ms?: number }
         if (data.type === 'time' && data.name && typeof data.ms === 'number') recordTime(data.name, data.ms)
         if (data.type === 'download' && data.total) onDownload?.(data.loaded ?? 0, data.total)
         if (data.type === 'ready') {
-          worker.removeEventListener('message', listen)
+          cleanup()
           resolve(worker)
         }
         if (data.type === 'error') {
-          worker.removeEventListener('message', listen)
+          cleanup()
           workerPromise = null
           reject(new Error(data.message || 'The picture reader failed.'))
         }
       }
       worker.addEventListener('message', listen)
+      worker.addEventListener('error', onError)
+      worker.addEventListener('messageerror', onError)
       worker.postMessage({ type: 'init' })
     })
   }
@@ -204,6 +216,16 @@ async function classifyInWorker(
   const scores = new Map<string, VisualHit[]>()
   if (items.length === 0) return scores
   await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      worker.removeEventListener('message', listen)
+      worker.removeEventListener('error', onError)
+      worker.removeEventListener('messageerror', onError)
+    }
+    const onError = () => {
+      cleanup()
+      workerPromise = null
+      reject(new Error('The picture reader worker crashed.'))
+    }
     const listen = (event: MessageEvent) => {
       const data = event.data as {
         type?: string
@@ -221,18 +243,20 @@ async function classifyInWorker(
         hooks.onImage?.(data.done ?? scores.size, data.total ?? items.length)
       }
       if (data.type === 'done') {
-        worker.removeEventListener('message', listen)
+        cleanup()
         resolve()
       }
       if (data.type === 'error') {
-        worker.removeEventListener('message', listen)
+        cleanup()
         reject(new Error(data.message || 'The picture reader failed.'))
       }
     }
     worker.addEventListener('message', listen)
+    worker.addEventListener('error', onError)
+    worker.addEventListener('messageerror', onError)
     if (hooks.shouldContinue && !hooks.shouldContinue()) {
       worker.postMessage({ type: 'cancel' })
-      worker.removeEventListener('message', listen)
+      cleanup()
       resolve()
       return
     }
