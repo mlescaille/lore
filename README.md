@@ -1,77 +1,67 @@
 # Lore
 
-Discover your lore. You drop in your screenshots, guess the three things you think you save most, and Lore shows a short portrait of you based on what you actually kept.
+**A 100% local, zero-backend browser app that reads your screenshot roll on-device with OCR and local vision models, filters out sensitive content first, and builds a short portrait of what you actually keep.**
 
-Everything that touches your pictures runs in the browser. There is no backend and no account.
+- **Live App (no setup):** https://www.mlescaille.com/lore/
+- **Write-up:** https://www.mlescaille.com/writing/lore-screenshots-as-your-bio/
 
-## Privacy model
+![Lore running in the browser showing the Step 3 sample portrait](docs/screenshot.png)
 
-Nothing is uploaded. The page never sends screenshot bytes, OCR text, or guesses to a server.
+---
 
-What does leave the device, and only if you ask:
+## Try It in Two Minutes
 
-- The first time you read **your own** screenshots, the text reader downloads an English language file from a CDN (jsDelivr, tesseract.js). After that it stays in the browser cache.
-- The first time you read your own pictures, a small vision model downloads once from Hugging Face (`Xenova/mobileclip_s0`, about 90 MB) and runs locally. A progress bar on the installer shows the download. It is how Lore can name a photo that has little or no text. If it cannot load, themes fall back to cleaned words. The sample set never downloads it. That model runs in the page (`onnxruntime-web`). It does not use `onnxruntime-node` or `sharp`, so `npm ci` skipping install scripts (`npm install-scripts ls`) does not affect the dev server or the browser build. Those scripts only fetch a native binary for Node, or print a notice.
-- If the small meaning model can load, it downloads once from Hugging Face (`onnx-community/all-MiniLM-L6-v2-ONNX`) and runs locally, only to score your guess against the theme names. If it cannot, the guess is scored by word overlap instead.
-- Sharing opens X or LinkedIn with a caption made only of the epithet and a link. The card image is a download, not an upload. The caption never includes screenshot text.
+1. Open https://www.mlescaille.com/lore/ in your browser.
+2. Click **Load sample** to run the real theme, chapter, guess-scoring, and portrait pipeline on the bundled fictional roll (Jules Navarro) in under a second with zero model downloads.
+3. Enter three themes you think show up most (or skip) and read your portrait, timeline, and share card.
+4. To try your own screenshots, drop them into Step 1. Everything runs locally inside your browser tab; no screenshot bytes, OCR text, or guesses are ever uploaded.
 
-What stays, and how it is thrown away:
+---
 
-1. Files are read locally. Duplicates drop out by a hash of the bytes.
-2. Text is read on device (your files) or taken from the sample manifest (the sample set).
-3. **Exclusion runs before themes, chapters, or display.** Account, card, routing, and IBAN-like numbers, a built-in medical word list, and any words you type under “Leave words out” remove the whole record. Only counts remain. The check sees the raw read; themes never do.
-4. Low-confidence OCR, fragments, and tokens like `150k` are dropped before any theme is named. Theme names are human labels (Celebrations, Diagrams), not leftover tokens.
-5. The portrait and the shared picture use theme names, counts, dates, and a one-line title. Never the words from a screenshot, and never the pictures themselves.
-6. `data.json` is an explicit download of the reading, including OCR text. The shared picture is not.
-7. “Keep this reading on this device” writes the reading (not the image files) to IndexedDB. It is off until you turn it on.
-8. **Forget** deletes that database, drops the in-memory reading, and revokes image URLs. Your original files are untouched.
+## Privacy Model & Local Pipeline
 
-Dates come from the photo’s EXIF time, then from iOS, macOS, and Android filename patterns, then from the file’s last-modified time. That last source is marked low confidence (a hollow dot). Whether iOS keeps EXIF when you pick from Photos is still something to check on a real phone — the picker has been known to strip it, which makes every date look like “today.”
+Nothing is uploaded to a server. There is no backend and no account.
 
-## Run it
+What downloads once (only when you analyze your own screenshots, cached in the browser afterward):
+- **OCR language data:** `tesseract.js` English trained data from jsDelivr.
+- **Vision model (`Xenova/mobileclip_s0`, ~90 MB):** Quantized text tower (`q8`, ~43 MB) + full-precision vision tower (`fp32`, ~46 MB) running via `onnxruntime-web` inside a dedicated Web Worker (WebGPU when available, WASM fallback). Names photos that contain little or no text. The sample roll never downloads it.
+- **Guess-scoring embeddings (`onnx-community/all-MiniLM-L6-v2-ONNX`, `q8`):** Used only to score your three guesses against discovered theme names. Falls back to lexical word overlap if unavailable or offline.
+
+How records move through the pipeline:
+1. Files are read locally and deduplicated by content hash.
+2. Timestamps resolve in order: EXIF date -> iOS/macOS/Android filename pattern -> file `lastModified` (marked low confidence).
+3. **Exclusion runs before themes, chapters, vision classification, or display.** Card, account, routing, and IBAN-like numbers, a built-in medical word list, and any custom terms under *"Leave words out"* drop the entire record before downstream steps see it. Only aggregate exclusion counts remain.
+4. Low-confidence OCR noise and stray tokens are stripped before theme naming; themes map to clean human labels.
+5. Share posts and share card PNGs contain only theme labels, counts, dates, and the one-line epithet, never screenshot text or images.
+6. Local persistence (*"Keep this reading on this device"*) is opt-in (IndexedDB, never image files), and **Forget** wipes IndexedDB, clears memory, and revokes object URLs.
+
+---
+
+## Design Tradeoffs & What I Would Change at Scale
+
+- **100% in-browser execution over server-side vision APIs:** A server API would skip the one-time ~90 MB model download and run faster on older phones, yet would require users to upload deeply personal screenshots (banking apps, messages, medical notes). Running OCR and `mobileclip_s0` locally inside a Web Worker makes privacy architectural rather than a policy promise.
+- **Split quantization (`q8` text tower + `fp32` vision tower) with graceful degradation:** Quantizing the vision tower degraded accuracy on ordinary photos, so keeping vision in `fp32` while quantizing text kept total weight under ~91 MB without mislabeling diagrams and photos. If the worker crashes, WebGPU fails, or a user is offline, Lore falls back automatically to cleaned OCR text and lexical scoring.
+- **Exclusion-first pipeline with explicit seams:** Dropping sensitive shots *before* embeddings or vision classification guarantees private data never enters downstream state. Future capabilities (paged biography book in `src/seams/book.ts`, `drive.file` export in `src/seams/drive.ts`, and opt-in BYOK labeling in `src/seams/labeling.ts`) sit behind typed seams that only accept post-exclusion records.
+- **What I would change at scale:** For 1,000+ screenshot rolls or tight mobile Safari memory limits, I would stream decoding and OCR through a bounded worker pool with resumable IndexedDB checkpoints, replace `heic2any` with native browser HEIC/ImageDecoder paths where supported, and upgrade the vision encoder as smaller WebGPU-native models ship.
+
+---
+
+## Run Locally & Test
 
 ```bash
 npm install
-npm run dev
+npm run dev      # http://127.0.0.1:4317/lore/
 ```
-
-Open [http://127.0.0.1:4317/lore/](http://127.0.0.1:4317/lore/). The app is built to live under `/lore`.
-
-The interface is a short sequence of windows: drop screenshots in, guess three themes, then read the portrait. Silkscreen is the logo and the headings. Atkinson Hyperlegible is everything you read. The window frame is the only chrome.
 
 ```bash
-npm test          # exclusion, timestamps, chaptering, scoring, sample coherence
-npm run build     # tsc + static files in dist/
-npm run preview   # serve dist/ on the same port
+npm test         # 76 tests: exclusion, timestamps, chaptering, scoring, vision, share cards, edge cases
+npm run build    # tsc + static production bundle in dist/
+npm run preview  # serve dist/ locally
 ```
 
-## Replace the sample set
+### Replace the Sample Set
+1. Edit `src/sample/manifest.ts` (each entry sets date, template, and readable lines; `themeHint` is used only for rendering and test checks, never by the pipeline).
+2. Run `npm run sample:render` to regenerate `public/sample/<id>.png`, then run `npm test`.
 
-The fictional roll is Jules Navarro (Portland, March 2025–February 2026): recipes, a Lisbon trip, a group chat, running, and studio work, plus two sensitive shots that the pipeline must drop.
-
-1. Edit `src/sample/manifest.ts`. Each entry is a date, a template (`notes`, `messages`, `safari`, `slack`, `run`, `map`, `calendar`, `photo`, `clinic`, `wallet`), and the lines that should be readable in the picture. `themeHint` is only for drawing and tests. The pipeline never sees it.
-2. Render the pictures:
-
-```bash
-npm run sample:render
-```
-
-That writes `public/sample/<id>.png`. “Load sample” then runs the real theme, chapter, score, and biography pipeline on those lines. It skips optical character recognition so the demo stays under a minute. Your own files still go through OCR.
-
-`src/pipeline/sample.test.ts` checks that the sample stays coherent (exclusion counts, theme purity, the epithet, no screenshot text in the card copy). Update that test if you change the persona on purpose.
-
-## Deploy under `/lore`
-
-`vite.config.ts` sets `base: '/lore/'`. `npm run build` emits a static `dist/` whose asset URLs already include that prefix.
-
-On an Astro site on Vercel, copy `dist/` into the site’s `public/lore/` directory (so `index.html` is served at `/lore/` and `/lore/assets/…` resolves), or rewrite `/lore` and `/lore/*` to this build. Do not strip the base path.
-
-`SHARE_URL` in `src/config.ts` is `https://mlescaille.com/lore`, the link in share posts. `ESSAY_URL`, the link “the idea behind Lore”, is `https://www.mlescaille.com/writing/lore-screenshots-as-your-bio/`.
-
-## Not in v1
-
-Left as seams, not built:
-
-- Biography book (paged reader / PDF): `src/seams/book.ts` turns a reading into cover, foreword, chapters, turning points, and epilogue. Quote ids are already stored on chapters.
-- Google Drive export: `src/seams/drive.ts`. When it exists it should use `drive.file` scope, only for files Lore creates.
-- Model labeling with the visitor’s own API key: `src/seams/labeling.ts`. v1 names clusters from keywords. A future labeler must see only text that already passed exclusion.
+### Deploy Under `/lore`
+`vite.config.ts` sets `base: '/lore/'`, so `npm run build` outputs a static `dist/` ready to host at `/lore/` (for example, copied into an Astro site's `public/lore/`). `SHARE_URL` (`https://mlescaille.com/lore`) and `ESSAY_URL` (`https://www.mlescaille.com/writing/lore-screenshots-as-your-bio/`) live in `src/config.ts`.

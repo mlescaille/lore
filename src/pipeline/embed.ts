@@ -36,6 +36,7 @@ export async function embedTexts(
   texts: string[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<number[][]> {
+  if (texts.length === 0) return []
   let extractor: Extractor
   try {
     extractor = await loadExtractor()
